@@ -109,13 +109,13 @@ def _hex_to_sig(hex_str):
 # ---------------------------------------------------------------------------
 
 class Wallet:
-    def __init__(self, name: str):
+    def __init__(self, name: str, initial_balance: float = 0.0):
         self.name = name
+        self.initial_balance = initial_balance
         self._private_key, self._public_key = _generate_keypair()
 
     @property
     def address(self) -> str:
-        """Short address: first 20 chars of SHA-256 of public key."""
         pub_bytes = _pub_to_hex(self._public_key).encode()
         return hashlib.sha256(pub_bytes).hexdigest()[:20]
 
@@ -198,6 +198,7 @@ class Block:
 class Blockchain:
     def __init__(self):
         self.chain = [self._create_genesis_block()]
+        self._initial_balances: dict[str, float] = {}
 
     def _create_genesis_block(self):
         return Block(0, "Genesis Block", "0")
@@ -206,12 +207,45 @@ class Blockchain:
     def last_block(self):
         return self.chain[-1]
 
+    def register_wallet(self, wallet: Wallet):
+        """Give a wallet its starting balance."""
+        self._initial_balances[wallet.address] = wallet.initial_balance
+
+    def get_balance(self, address: str) -> float:
+        balance = self._initial_balances.get(address, 0.0)
+        for block in self.chain[1:]:
+            data = block.data
+            if not isinstance(data, dict):
+                continue
+            if data.get("sender") == address:
+                balance -= data["amount"]
+            if data.get("receiver") == address:
+                balance += data["amount"]
+        return balance
+
     def add_transaction(self, transaction: Transaction):
         if not transaction.is_valid():
-            raise ValueError("Rejected: invalid signature on transaction.")
+            raise ValueError("Rejected: invalid signature.")
+
+        sender_balance = self.get_balance(transaction.sender_address)
+        if transaction.amount <= 0:
+            raise ValueError("Rejected: amount must be positive.")
+        if sender_balance < transaction.amount:
+            raise ValueError(
+                f"Rejected: insufficient funds. "
+                f"{transaction.sender_address} has {sender_balance}, "
+                f"tried to send {transaction.amount}."
+            )
+
         block = Block(len(self.chain), transaction.to_dict(), self.last_block.hash)
         self.chain.append(block)
         return block
+
+    def print_balances(self, wallets: list):
+        print("=== Balances ===")
+        for w in wallets:
+            print(f"  {w.name:10} ({w.address}): {self.get_balance(w.address):.2f}")
+        print()
 
     def is_valid(self) -> bool:
         for i in range(1, len(self.chain)):
@@ -257,33 +291,48 @@ class Blockchain:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # --- Create wallets ---
-    alice = Wallet("Alice")
-    bob   = Wallet("Bob")
-    carol = Wallet("Carol")
+    # --- Create wallets with starting balances ---
+    alice = Wallet("Alice", initial_balance=100)
+    bob   = Wallet("Bob",   initial_balance=50)
+    carol = Wallet("Carol", initial_balance=30)
 
     print("=== Wallets ===")
-    print(f"Alice : {alice.address}")
-    print(f"Bob   : {bob.address}")
-    print(f"Carol : {carol.address}\n")
+    print(f"Alice : {alice.address}  (starting balance: {alice.initial_balance})")
+    print(f"Bob   : {bob.address}  (starting balance: {bob.initial_balance})")
+    print(f"Carol : {carol.address}  (starting balance: {carol.initial_balance})\n")
 
-    # --- Valid signed transactions ---
     bc = Blockchain()
-    bc.add_transaction(Transaction(alice, bob.address,   50))
-    bc.add_transaction(Transaction(bob,   carol.address, 25))
-    bc.add_transaction(Transaction(carol, alice.address, 10))
+    bc.register_wallet(alice)
+    bc.register_wallet(bob)
+    bc.register_wallet(carol)
+
+    bc.print_balances([alice, bob, carol])
+
+    # --- Valid transactions ---
+    print("Alice sends Bob 40...")
+    bc.add_transaction(Transaction(alice, bob.address, 40))
+
+    print("Bob sends Carol 30...")
+    bc.add_transaction(Transaction(bob, carol.address, 30))
+
+    print("Carol sends Alice 20...\n")
+    bc.add_transaction(Transaction(carol, alice.address, 20))
+
+    bc.print_balances([alice, bob, carol])
 
     print("=== Blockchain ===")
     print(bc)
     print(f"Chain valid: {bc.is_valid()}\n")
 
-    # --- Forged transaction: Alice signs but claims Bob is sender ---
+    # --- Insufficient funds ---
+    print("=== Insufficient Funds Attempt ===")
+    try:
+        bc.add_transaction(Transaction(carol, alice.address, 9999))
+    except ValueError as e:
+        print(f"Transaction rejected: {e}\n")
+
+    # --- Forged transaction ---
     print("=== Forged Transaction Attempt ===")
     forged = Transaction(alice, carol.address, 9999)
-    forged._payload["sender"] = bob.address   # lie about sender
+    forged._payload["sender"] = bob.address
     print(f"Forged transaction valid: {forged.is_valid()}")
-
-    # --- Tampered block ---
-    print("\n=== Tampered Block Attempt ===")
-    bc.chain[1].data["amount"] = 9999
-    print(f"Chain valid after tampering: {bc.is_valid()}")
